@@ -1,0 +1,186 @@
+.github/workflows/build.yml
+name: Build APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v3
+
+      - name: Setup Java
+        uses: actions/setup-java@v3
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Install Android SDK
+        run: |
+          sudo apt update
+          sudo apt install -y android-sdk aapt zipalign apksigner unzip zip
+
+      - name: Setup Android SDK
+        run: |
+          echo "ANDROID_HOME=/usr/lib/android-sdk" >> $GITHUB_ENV
+          echo "ANDROID_JAR=$(find /usr/lib/android-sdk -name 'android.jar' | head -1)" >> $GITHUB_ENV
+
+      - name: Build APK
+        run: |
+          mkdir -p build/obj build/gen
+          mkdir -p app/src/main/java/com/baconxx/webtool
+          mkdir -p app/src/main/assets
+          mkdir -p app/src/main/res/layout
+          mkdir -p app/src/main/res/values
+
+          python3 - << 'PYEOF'
+          import re
+          html = open('index.html').read()
+          open('app/src/main/assets/index.html', 'w').write(html)
+
+          manifest = '''<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.baconxx.webtool"
+    android:versionCode="3"
+    android:versionName="3.0">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
+    <application
+        android:label="BACONXX WEB BYPASS"
+        android:usesCleartextTraffic="true"
+        android:hardwareAccelerated="true"
+        android:theme="@android:style/Theme.Material.NoActionBar">
+        <activity android:name=".MainActivity" android:exported="true"
+            android:configChanges="orientation|screenSize|keyboardHidden">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>'''
+          open('app/src/main/AndroidManifest.xml', 'w').write(manifest)
+
+          main_java = '''package com.baconxx.webtool;
+
+import android.annotation.SuppressLint;
+import android.os.Bundle;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.webkit.WebChromeClient;
+import android.webkit.JavascriptInterface;
+import android.widget.Toast;
+import android.app.Activity;
+
+public class MainActivity extends Activity {
+    private WebView webView;
+
+    @SuppressLint("SetJavaScriptEnabled")
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        setContentView(R.layout.activity_main);
+        webView = findViewById(R.id.webView);
+        WebSettings settings = webView.getSettings();
+        settings.setJavaScriptEnabled(true);
+        settings.setDomStorageEnabled(true);
+        settings.setAllowFileAccess(true);
+        settings.setAllowContentAccess(true);
+        settings.setAllowFileAccessFromFileURLs(true);
+        settings.setAllowUniversalAccessFromFileURLs(true);
+        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+        settings.setLoadWithOverviewMode(true);
+        settings.setUseWideViewPort(true);
+        settings.setJavaScriptCanOpenWindowsAutomatically(true);
+        webView.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, String url) {
+                view.loadUrl(url);
+                return true;
+            }
+        });
+        webView.setWebChromeClient(new WebChromeClient());
+        webView.addJavascriptInterface(new NativeBridge(), "Android");
+        webView.loadUrl("file:///android_asset/index.html");
+    }
+
+    public class NativeBridge {
+        @JavascriptInterface
+        public void toast(String msg) {
+            runOnUiThread(() -> Toast.makeText(MainActivity.this, msg, Toast.LENGTH_SHORT).show());
+        }
+        @JavascriptInterface
+        public String getAppVersion() { return "3.0"; }
+        @JavascriptInterface
+        public void saveFile(String name, String content) {
+            try {
+                java.io.File file = new java.io.File(getExternalFilesDir(null), name);
+                java.io.FileWriter fw = new java.io.FileWriter(file);
+                fw.write(content);
+                fw.close();
+                runOnUiThread(() -> Toast.makeText(MainActivity.this, "Saved: " + file.getAbsolutePath(), Toast.LENGTH_LONG).show());
+            } catch (Exception e) {
+                runOnUiThread(() -> Toast.makeText(MainActivity.this, "Error: " + e.getMessage(), Toast.LENGTH_LONG).show());
+            }
+        }
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (webView.canGoBack()) webView.goBack();
+        else super.onBackPressed();
+    }
+}'''
+          open('app/src/main/java/com/baconxx/webtool/MainActivity.java', 'w').write(main_java)
+
+          layout = '''<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#05080f">
+    <WebView android:id="@+id/webView"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
+</FrameLayout>'''
+          open('app/src/main/res/layout/activity_main.xml', 'w').write(layout)
+
+          strings = '''<resources>
+    <string name="app_name">BACONXX WEB BYPASS</string>
+</resources>'''
+          open('app/src/main/res/values/strings.xml', 'w').write(strings)
+          print('files written')
+          PYEOF
+
+          aapt compile --dir app/src/main/res -o build/res.zip 2>/dev/null || aapt2 compile --dir app/src/main/res -o build/res.zip
+
+          aapt link -o build/base.apk -I $ANDROID_JAR --manifest app/src/main/AndroidManifest.xml build/res.zip --java build/gen 2>/dev/null || \
+          aapt2 link -o build/base.apk -I $ANDROID_JAR --manifest app/src/main/AndroidManifest.xml build/res.zip --java build/gen
+
+          javac -d build/obj -cp $ANDROID_JAR app/src/main/java/com/baconxx/webtool/MainActivity.java build/gen/com/baconxx/webtool/R.java
+
+          d8 --output build/ build/obj/com/baconxx/webtool/*.class 2>/dev/null || \
+          dx --dex --output=build/classes.dex build/obj/
+
+          cd build
+          if [ -f classes.dex ]; then zip -j base.apk classes.dex; fi
+          cd ..
+          zip -j build/base.apk app/src/main/assets/index.html
+
+          zipalign -f 4 build/base.apk build/aligned.apk
+
+          keytool -genkey -v -keystore build/baconxx.keystore -alias baconxx -keyalg RSA -keysize 2048 -validity 10000 -storepass baconxx123 -keypass baconxx123 -dname "CN=BACONXX, OU=Tool, O=BACONXX, L=ID, S=ID, C=ID" 2>/dev/null || true
+
+          apksigner sign --ks build/baconxx.keystore --ks-pass pass:baconxx123 --key-pass pass:baconxx123 --out build/BACONXX_WEB_BYPASS.apk build/aligned.apk
+
+          echo "APK: $(pwd)/build/BACONXX_WEB_BYPASS.apk"
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v3
+        with:
+          name: baconxx-apk
+          path: build/BACONXX_WEB_BYPASS.apk
